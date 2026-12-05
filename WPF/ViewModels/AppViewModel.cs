@@ -25,7 +25,7 @@ namespace KGuiX.ViewModels
         static string _rootDirectory = AppDomain.CurrentDomain.BaseDirectory;
         static string _logFilePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "history.log");
 
-        long _ramtestStartTick;
+        readonly Stopwatch _ramtestTimer = new Stopwatch();
         bool _startOnLaunch = false;
 
         /// <summary>
@@ -236,31 +236,35 @@ namespace KGuiX.ViewModels
         {
             Dictionary<string, string> argsDict = new Dictionary<string, string>();
 
-            for (int index = 0; index < startArgs.Length; index += 2)
+            for (int index = 0; index < startArgs.Length; index++)
             {
                 if (string.IsNullOrEmpty(startArgs[index]))
-                    break;
+                    continue;
 
-                string argIndex = startArgs[index].ToUpper();
+                string argName = startArgs[index].TrimStart(' ', '-').ToUpperInvariant();
 
-                if (startArgs.Length == (index + 1) || startArgs[index + 1].StartsWith("-"))        // Handles switch with no parameters
+                if (index + 1 < startArgs.Length && !startArgs[index + 1].StartsWith("-", StringComparison.Ordinal))
                 {
-                    bool argSwitch = (!argIndex.EndsWith(":OFF") || argIndex.EndsWith(":ON"));      // Defaults parameter to true
-                    argIndex = argIndex.TrimStart(' ', '-').Replace(":OFF", "").Replace(":ON", "");
-
-                    argsDict.Add(argIndex, argSwitch.ToString());
-                    index--;
-                    break;
+                    argsDict[argName] = startArgs[++index].ToUpperInvariant();
+                    continue;
                 }
 
-                if (startArgs.Length >= (index + 1) && !startArgs[index + 1].StartsWith("-"))       // Handles argument with parameter
-                    argsDict.Add(argIndex.TrimStart(' ', '-'), startArgs[index + 1].ToUpper());
+                bool enabled = !argName.EndsWith(":OFF", StringComparison.Ordinal);
+                if (!enabled || argName.EndsWith(":ON", StringComparison.Ordinal))
+                    argName = argName[..argName.LastIndexOf(':')];
+
+                argsDict[argName] = enabled.ToString();
             }
 
             if (argsDict.Count() > 0)
             {
-                if (argsDict.Remove("DEFAULT"))         // Checks for default parameter before setting test arguments
-                    ResetSettingsCommand.Execute(null);
+                if (argsDict.TryGetValue("DEFAULT", out string? useDefaults) && bool.TryParse(useDefaults, out bool reset))
+                {
+                    if (reset)
+                        ResetSettingsCommand.Execute(null);
+
+                    argsDict.Remove("DEFAULT");
+                }
 
                 if (argsDict.Remove("LOG-RESTORE"))     // TODO
                 {
@@ -554,7 +558,12 @@ namespace KGuiX.ViewModels
 
             if (started)
             {
-                _ramtestStartTick = Stopwatch.GetTimestamp();
+                _ramtestTimer.Restart();
+                RamtestDuration = TimeSpan.Zero;
+                RamtestCoverage = 0;
+                RamtestSpeed = 0;
+                RamtestMaxSpeed = 0;
+                RamtestErrorCount = 0;
                 RamtestErrorLog = "";
 
                 if (UiHistoryEnabled)
@@ -619,11 +628,9 @@ namespace KGuiX.ViewModels
         {
             if (Interops.GlobalMemoryStatusEx(ref _memoryStatusEx))
             {
-                if (Math.Abs(SystemMemoryFree - (_memoryStatusEx.AvailPhys / 1024 / 1024)) > 1)  // Minimizes excessive updates
-                {
-                    SystemMemoryFree = _memoryStatusEx.AvailPhys / 1024 / 1024;
-                    GC.Collect(0, GCCollectionMode.Forced);
-                }
+                double freeMegabytes = _memoryStatusEx.AvailPhys / 1024 / 1024;
+                if (Math.Abs(SystemMemoryFree - freeMegabytes) > 1)  // Minimizes excessive updates
+                    SystemMemoryFree = freeMegabytes;
             }
 
             if (!RamtestIsRunning)
@@ -654,7 +661,7 @@ namespace KGuiX.ViewModels
             {
                 RamtestErrorCount = Ramtest.GetErrorCount();
                 RamtestCoverage = Ramtest.GetCoverage();
-                RamtestDuration = TimeSpan.FromTicks(Stopwatch.GetTimestamp() - _ramtestStartTick);
+                RamtestDuration = _ramtestTimer.Elapsed;
 
                 RamtestSpeed = RamtestCoverage * ((RamtestSize ?? 0) / RamtestDuration.TotalSeconds);
                 // Preserve highest recorded test speed when delay is reached
